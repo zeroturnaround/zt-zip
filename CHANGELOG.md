@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `Zips.iterate` now stops the entire traversal when the callback throws `ZipBreakException`, including when both added/changed entries and existing archive entries are present. Previously each of the two internal loops caught the exception and only broke itself, so a break in the added/changed loop still processed existing entries.
+
 ## [1.18.3] - 2026-10-19
 
 ### Security
