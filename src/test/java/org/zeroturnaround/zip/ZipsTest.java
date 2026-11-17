@@ -318,6 +318,140 @@ public class ZipsTest extends TestCase {
     assertEquals(3, files.size());
   }
 
+  /**
+   * ZipBreakException must stop both the added/changed loop and the existing-entries loop.
+   * Regression: each loop used to catch ZipBreakException and break only itself, so a break
+   * on the first added entry still iterated existing entries.
+   */
+  public void testIterateAndBreakStopsAddedAndExistingLoops() throws IOException {
+    File work = Files.createTempDirectory("ztzip-break").toFile();
+    File src = new File(work, "src.zip");
+    try {
+      ZipOutputStream zos = null;
+      try {
+        zos = new ZipOutputStream(new FileOutputStream(src));
+        for (String name : new String[] { "a.txt", "b.txt" }) {
+          zos.putNextEntry(new ZipEntry(name));
+          zos.write(name.getBytes("UTF-8"));
+          zos.closeEntry();
+        }
+      }
+      finally {
+        IOUtils.closeQuietly(zos);
+      }
+
+      final java.util.List seen = new java.util.ArrayList();
+      Zips.get(src)
+          .addEntry(new ByteSource("added.txt", "x".getBytes("UTF-8")))
+          .iterate(new ZipInfoCallback() {
+            public void process(ZipEntry entry) throws IOException {
+              seen.add(entry.getName());
+              throw new ZipBreakException();
+            }
+          });
+
+      assertEquals("ZipBreakException should stop the whole traversal", 1, seen.size());
+      assertEquals("added.txt", seen.get(0));
+    }
+    finally {
+      FileUtils.deleteQuietly(work);
+    }
+  }
+
+  /** No existing archive: break on the first added entry must not visit later added entries. */
+  public void testIterateAndBreakWithOnlyAddedEntries() throws IOException {
+    final java.util.List seen = new java.util.ArrayList();
+    Zips.create()
+        .addEntry(new ByteSource("first.txt", "1".getBytes("UTF-8")))
+        .addEntry(new ByteSource("second.txt", "2".getBytes("UTF-8")))
+        .iterate(new ZipInfoCallback() {
+          public void process(ZipEntry entry) throws IOException {
+            seen.add(entry.getName());
+            throw new ZipBreakException();
+          }
+        });
+    assertEquals(1, seen.size());
+    assertEquals("first.txt", seen.get(0));
+  }
+
+  /**
+   * No added entries: break on the first existing entry must not visit later ones
+   * (same observable contract as {@link ZipUtil#iterate(File, ZipEntryCallback)}).
+   */
+  public void testIterateAndBreakWithOnlyExistingEntries() throws IOException {
+    File work = Files.createTempDirectory("ztzip-break-exist").toFile();
+    File src = new File(work, "src.zip");
+    try {
+      ZipOutputStream zos = null;
+      try {
+        zos = new ZipOutputStream(new FileOutputStream(src));
+        for (String name : new String[] { "a.txt", "b.txt" }) {
+          zos.putNextEntry(new ZipEntry(name));
+          zos.write(name.getBytes("UTF-8"));
+          zos.closeEntry();
+        }
+      }
+      finally {
+        IOUtils.closeQuietly(zos);
+      }
+
+      final java.util.List seen = new java.util.ArrayList();
+      Zips.get(src).iterate(new ZipInfoCallback() {
+        public void process(ZipEntry entry) throws IOException {
+          seen.add(entry.getName());
+          throw new ZipBreakException();
+        }
+      });
+      assertEquals(1, seen.size());
+      assertEquals("a.txt", seen.get(0));
+    }
+    finally {
+      FileUtils.deleteQuietly(work);
+    }
+  }
+
+  /**
+   * Break thrown while visiting an existing entry (after added entries already ran)
+   * must skip the rest of the existing loop.
+   */
+  public void testIterateAndBreakOnExistingAfterAdded() throws IOException {
+    File work = Files.createTempDirectory("ztzip-break-after").toFile();
+    File src = new File(work, "src.zip");
+    try {
+      ZipOutputStream zos = null;
+      try {
+        zos = new ZipOutputStream(new FileOutputStream(src));
+        for (String name : new String[] { "a.txt", "b.txt" }) {
+          zos.putNextEntry(new ZipEntry(name));
+          zos.write(name.getBytes("UTF-8"));
+          zos.closeEntry();
+        }
+      }
+      finally {
+        IOUtils.closeQuietly(zos);
+      }
+
+      final java.util.List seen = new java.util.ArrayList();
+      Zips.get(src)
+          .addEntry(new ByteSource("added.txt", "x".getBytes("UTF-8")))
+          .iterate(new ZipInfoCallback() {
+            public void process(ZipEntry entry) throws IOException {
+              seen.add(entry.getName());
+              if ("a.txt".equals(entry.getName())) {
+                throw new ZipBreakException();
+              }
+            }
+          });
+      // added.txt then a.txt, then stop — b.txt must not appear
+      assertEquals(2, seen.size());
+      assertEquals("added.txt", seen.get(0));
+      assertEquals("a.txt", seen.get(1));
+    }
+    finally {
+      FileUtils.deleteQuietly(work);
+    }
+  }
+
   public void testAddEntryFile() throws Exception {
     File fileToPack = new File("src/test/resources/TestFile.txt");
     File dest = File.createTempFile("temp", ".zip");

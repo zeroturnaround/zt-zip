@@ -383,8 +383,16 @@ public class Zips {
   }
 
   private void processAllEntries(ZipEntryOrInfoAdapter zipEntryAdapter) {
-    iterateChangedAndAdded(zipEntryAdapter);
-    iterateExistingExceptRemoved(zipEntryAdapter);
+    try {
+      iterateChangedAndAdded(zipEntryAdapter);
+      iterateExistingExceptRemoved(zipEntryAdapter);
+    }
+    catch (ZipBreakException ex) {
+      // Only ZipBreakException — not Exception/RuntimeException — so other failures still
+      // propagate. Inner loops no longer catch this type; their finally blocks still close
+      // streams / ZipFile before the exception reaches here. Stops both added and existing
+      // phases as one traversal (Javadoc + same observable contract as ZipUtil.iterate).
+    }
   }
 
   private File getDestinationFile() throws IOException {
@@ -528,9 +536,6 @@ public class Zips {
         try {
           zipEntryCallback.process(is, entry);
         }
-        catch (ZipBreakException ex) {
-          break;
-        }
         finally {
           IOUtils.closeQuietly(is);
         }
@@ -567,9 +572,6 @@ public class Zips {
         }
         entrySourceStream = entrySource.getInputStream();
         zipEntryCallback.process(entrySourceStream, entry);
-      }
-      catch (ZipBreakException ex) {
-        break;
       }
       catch (IOException e) {
         ZipExceptionUtil.rethrow(e);
