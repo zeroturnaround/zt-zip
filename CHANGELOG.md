@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.18.4] - 2026-12-25
+
 ### Security
 
 - Unpacking no longer follows symbolic links (on Windows also directory junctions) in the output directory that lead out of it, which let an archive write outside it and, with `ZipUtil.unpack`, change permissions there. Such entries, and links without a target, throw `MaliciousZipException`; links that stay inside the output directory are still followed ([GHSA-66m8-x636-9fvr](https://github.com/zeroturnaround/zt-zip/security/advisories/GHSA-66m8-x636-9fvr)). Reported by [Yeaseen](https://github.com/Yeaseen), [lanjianchun](https://github.com/lanjianchun), [Hama1cco](https://github.com/Hama1cco), [4n86rakam1](https://github.com/4n86rakam1), [Aditay Kumar (Aditya Sunny)](https://github.com/adityasunny06help-coder) and [z3r4kdev](https://github.com/z3r4kdev).
@@ -160,7 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Started to write a changelog.
 - Public CI, https://travis-ci.org/.
 
-[Unreleased]: https://github.com/zeroturnaround/zt-zip/compare/v1.18.3...HEAD
+[Unreleased]: https://github.com/zeroturnaround/zt-zip/compare/v1.18.4...HEAD
+[1.18.4]: https://github.com/zeroturnaround/zt-zip/compare/v1.18.3...v1.18.4
 [1.18.3]: https://github.com/zeroturnaround/zt-zip/compare/v1.18.2...v1.18.3
 [1.18.2]: https://github.com/zeroturnaround/zt-zip/compare/v1.18.1...v1.18.2
 [1.18.1]: https://github.com/zeroturnaround/zt-zip/compare/v1.18.0...v1.18.1
