@@ -657,6 +657,7 @@ public class Zips {
 
     private final Map<String, ZipEntryTransformer> entryByPath;
     private final Set<String> visitedNames;
+    private final ZipUtil.CheckedDirectories checked = new ZipUtil.CheckedDirectories();
     private final File destination;
 
     private UnpackingCallback(List<ZipEntryTransformerEntry> entries, File destination) {
@@ -673,7 +674,8 @@ public class Zips {
       }
       visitedNames.add(entryName);
 
-      File file = ZipUtil.checkDestinationFileForTraversal(destination, entryName, new File(destination, entryName));
+      File file = ZipUtil.checkDestinationFileForTraversal(destination, entryName, new File(destination, entryName),
+          checked);
       if (zipEntry.isDirectory()) {
         FileUtils.forceMkdir(file);
         return;

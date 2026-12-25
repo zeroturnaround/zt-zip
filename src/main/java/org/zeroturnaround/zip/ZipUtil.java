@@ -26,8 +26,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.Charset;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
@@ -1145,8 +1149,9 @@ public final class ZipUtil {
     iterate(is, new Unwrapper(outputDir, mapper));
   }
 
-  private static File makeDestinationFile(File outputDir, String name) throws IOException {
-    return checkDestinationFileForTraversal(outputDir, name, new File(outputDir, name));
+  private static File makeDestinationFile(File outputDir, String name, CheckedDirectories checked)
+      throws IOException {
+    return checkDestinationFileForTraversal(outputDir, name, new File(outputDir, name), checked);
   }
 
   /**
@@ -1164,12 +1169,28 @@ public final class ZipUtil {
   }
 
   static File checkDestinationFileForTraversal(File outputDir, String name, File destFile) throws IOException {
+    return checkDestinationFileForTraversal(outputDir, name, destFile, new CheckedDirectories());
+  }
+
+  /**
+   * What the link check has learned during one extraction, so that it does not have to look at every
+   * parent directory again for each entry. This relies on zt-zip never creating links.
+   */
+  static final class CheckedDirectories {
+    /** Directories that are not links. */
+    private final Set<Path> existing = new HashSet<Path>();
+    /** Directories that did not exist, so whatever is in them now was created by this extraction. */
+    private final Set<Path> missing = new HashSet<Path>();
+  }
+
+  static File checkDestinationFileForTraversal(File outputDir, String name, File destFile,
+      CheckedDirectories checked) throws IOException {
     /* If a ZIP entry name escapes the output directory (e.g. a ".." segment climbing above it) the
      * destination must be rejected. See DirectoryTraversalMaliciousTest for details.
      *
      * isSafeDescendantEntryName recognises the common case of a genuine descendant with a cheap,
      * allocation-free scan, so that only names it cannot clear fall through to getCanonicalFile().
-     * The filesystem access therefore stays off the hot path for every legitimate entry. It clears
+     * The names it clears need no canonicalization, only the link check in resolveLinks. It clears
      * more names than the earlier `name.indexOf("..")` check did (e.g. "foo..bar", which merely
      * contained ".." as a substring), while on a Windows filesystem it also falls back to
      * canonicalization for names whose components Windows would rewrite via trailing-dot/space
@@ -1193,9 +1214,13 @@ public final class ZipUtil {
      * output directory itself, which getCanonicalFile() can render as "outputDir\") is normalized away
      * rather than mistaken for an escape.
      */
-    if (isSafeDescendantEntryName(name)) {
-      return destFile;
+    if (!isSafeDescendantEntryName(name)) {
+      checkCanonicalDestination(outputDir, name, destFile);
     }
+    return resolveLinks(outputDir, name, destFile, checked);
+  }
+
+  private static void checkCanonicalDestination(File outputDir, String name, File destFile) throws IOException {
     Path canonicalOutputDir = outputDir.getCanonicalFile().toPath();
     Path canonicalDest;
     try {
@@ -1207,7 +1232,144 @@ public final class ZipUtil {
     if (!canonicalDest.startsWith(canonicalOutputDir)) {
       throw new MaliciousZipException(outputDir, name);
     }
-    return destFile;
+  }
+
+  /**
+   * Follows the symbolic links that already exist on the way to the destination, so that an entry
+   * cannot be written through a link that leads out of the output directory
+   * (GHSA-66m8-x636-9fvr). Links that stay inside the output directory are followed. A link whose
+   * target does not exist is rejected. On Windows, directory junctions and other reparse points are
+   * treated like symbolic links.
+   * <p>
+   * The check happens before the write, so it does not protect against a link that another process
+   * creates in the meantime.
+   *
+   * @return the file to write to: {@code destFile} itself, or when a link was followed, the path
+   *         that it leads to
+   */
+  private static File resolveLinks(File outputDir, String name, File destFile, CheckedDirectories checked)
+      throws IOException {
+    Path outputPath = toPath(outputDir);
+    Path destPath = toPath(destFile);
+    if (!destPath.startsWith(outputPath)) {
+      throw new MaliciousZipException(outputDir, name);
+    }
+    Path resolved = outputPath;
+    Path realOutputDir = null; // only needed, and only looked up, once a link or ".." is found
+    boolean followedLink = false;
+    boolean exists = true;
+    for (int i = outputPath.getNameCount(); i < destPath.getNameCount(); i++) {
+      String segment = destPath.getName(i).toString();
+      if (segment.equals(".")) {
+        continue;
+      }
+      if (segment.equals("..")) {
+        exists = true; // the parent may well exist
+        if (realOutputDir == null) {
+          if (!Files.exists(outputPath)) {
+            // Nothing is in it yet. Drop the ".." segments so that the write cannot follow a link
+            // beside it on the way out and back in.
+            return destFile.getCanonicalFile();
+          }
+          realOutputDir = outputPath.toRealPath();
+          resolved = rebase(resolved, outputPath, realOutputDir);
+        }
+        if (resolved.getParent() != null) {
+          resolved = resolved.getParent();
+        }
+        continue;
+      }
+      resolved = resolved.resolve(segment);
+      if (!exists || checked.existing.contains(resolved)) {
+        continue; // already checked, or below a directory that did not exist
+      }
+      BasicFileAttributes attributes;
+      try {
+        if (checked.missing.contains(resolved)) {
+          exists = false;
+          continue;
+        }
+        attributes = Files.readAttributes(resolved, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+      }
+      catch (NoSuchFileException e) {
+        exists = false;
+        if (i < destPath.getNameCount() - 1) {
+          checked.missing.add(resolved);
+        }
+        continue;
+      }
+      // isOther() covers Windows junctions; isDirectory() is false for them on JDK 26 and later
+      if (attributes.isSymbolicLink() || WINDOWS_FILE_SYSTEM && attributes.isOther()) {
+        followedLink = true;
+        if (realOutputDir == null) {
+          realOutputDir = outputPath.toRealPath();
+        }
+        try {
+          resolved = resolved.toRealPath();
+        }
+        catch (IOException e) {
+          throw new MaliciousZipException(outputDir, name);
+        }
+      }
+      else if (attributes.isDirectory()) {
+        checked.existing.add(resolved);
+      }
+    }
+    if (!followedLink) {
+      return destFile;
+    }
+    if (!isInside(resolved, realOutputDir)) {
+      throw new MaliciousZipException(outputDir, name);
+    }
+    return resolved.toFile();
+  }
+
+  /**
+   * Like {@link Path#startsWith(Path)}, but also recognises a directory that is spelled differently,
+   * for example through a Windows drive made with {@code subst}.
+   */
+  private static boolean isInside(Path path, Path directory) throws IOException {
+    if (path.startsWith(directory)) {
+      return true;
+    }
+    for (Path parent = path; parent != null; parent = parent.getParent()) {
+      if (Files.exists(parent) && Files.isSameFile(parent, directory)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * {@link File#toPath()} that accepts the names that {@link File} itself accepts. On Unix, with a
+   * locale that cannot represent a name (for example LC_ALL=C), {@link File} replaces the
+   * characters while toPath() fails.
+   */
+  private static Path toPath(File file) throws IOException {
+    try {
+      return file.toPath();
+    }
+    catch (InvalidPathException e) {
+      String encoding = System.getProperty("sun.jnu.encoding");
+      if (!WINDOWS_FILE_SYSTEM && encoding != null) {
+        try {
+          return new File(new String(file.getPath().getBytes(encoding), encoding)).toPath();
+        }
+        catch (InvalidPathException stillInvalid) {
+          throw new IOException("Invalid file path: " + file, stillInvalid);
+        }
+      }
+      throw new IOException("Invalid file path: " + file, e);
+    }
+  }
+
+  /** Moves a path below {@code from}, with no links in between, to the same place below {@code to}. */
+  private static Path rebase(Path path, Path from, Path to) {
+    Path result = to;
+    for (int i = from.getNameCount(); i < path.getNameCount(); i++) {
+      result = result.resolve(path.getName(i));
+    }
+    return result;
   }
 
   /**
@@ -1227,7 +1389,8 @@ public final class ZipUtil {
    * guard will reject anyway never has its permissions applied to the output directory.
    */
   static boolean destinationIsOutputDir(File outputDir, String name, File destFile) throws IOException {
-    if (isSafeDescendantEntryName(name)) {
+    // The second condition is false when the guard followed a link, which can lead to outputDir
+    if (isSafeDescendantEntryName(name) && destFile.equals(new File(outputDir, name))) {
       return false;
     }
     try {
@@ -1243,7 +1406,9 @@ public final class ZipUtil {
    * directory, i.e. it has at least one real path segment (neither empty nor ".") and no segment that
    * could escape the output directory or resolve to it. Such names can neither escape the output
    * directory nor resolve to it, so they need no canonicalization and can skip the filesystem access
-   * in {@link #checkDestinationFileForTraversal} and {@link #destinationIsOutputDir}.
+   * in {@link #checkDestinationFileForTraversal} and {@link #destinationIsOutputDir}. Symbolic
+   * links that already exist in the output
+   * directory are checked separately, see {@link #resolveLinks}.
    * <p>
    * Both '/' and '\' are treated as separators on every platform. This is deliberate:
    * {@link BackslashUnpacker} splits entry names on '\' on all platforms and builds its destination
@@ -1331,6 +1496,7 @@ public final class ZipUtil {
 
     private final File outputDir;
     private final NameMapper mapper;
+    private final CheckedDirectories checked = new CheckedDirectories();
 
     public Unpacker(File outputDir, NameMapper mapper) {
       this.outputDir = outputDir;
@@ -1340,7 +1506,7 @@ public final class ZipUtil {
     public void process(InputStream in, ZipEntry zipEntry) throws IOException {
       String name = mapper.map(zipEntry.getName());
       if (name != null) {
-        File file = makeDestinationFile(outputDir, name);
+        File file = makeDestinationFile(outputDir, name, checked);
 
         if (zipEntry.isDirectory()) {
           FileUtils.forceMkdir(file);
@@ -1418,14 +1584,14 @@ public final class ZipUtil {
           for (int i = 0; i < dirs.length; i++) {
             destFile = new File(destFile, dirs[i]);
           }
-          checkDestinationFileForTraversal(outputDir, name, destFile);
+          destFile = checkDestinationFileForTraversal(outputDir, name, destFile);
 
           FileUtils.forceMkdir(destFile.getParentFile());
           FileUtils.copy(in, destFile);
         }
         // it could be that there are just top level files that the unpacker is used for
         else {
-          File destFile = makeDestinationFile(outputDir, name);
+          File destFile = makeDestinationFile(outputDir, name, new CheckedDirectories());
 
           FileUtils.copy(in, destFile);
         }
@@ -1443,6 +1609,7 @@ public final class ZipUtil {
 
     private final File outputDir;
     private final NameMapper mapper;
+    private final CheckedDirectories checked = new CheckedDirectories();
     private String rootDir;
 
     public Unwrapper(File outputDir, NameMapper mapper) {
@@ -1461,7 +1628,7 @@ public final class ZipUtil {
 
       String name = mapper.map(getUnrootedName(root, zipEntry.getName()));
       if (name != null) {
-        File file = makeDestinationFile(outputDir, name);
+        File file = makeDestinationFile(outputDir, name, checked);
 
         if (zipEntry.isDirectory()) {
           FileUtils.forceMkdir(file);
