@@ -51,6 +51,62 @@ public class ZipsTest extends TestCase {
     }
   }
 
+  public void testDestinationSameAsSourceIsRejected() throws IOException {
+    File src = File.createTempFile("temp", ".zip");
+    try {
+      ZipOutputStream out = new ZipOutputStream(new FileOutputStream(src));
+      out.putNextEntry(new ZipEntry("TestFile.txt"));
+      out.write("hello".getBytes(Charset.forName("UTF-8")));
+      out.closeEntry();
+      out.close();
+      long size = src.length();
+      try {
+        Zips.get(src).destination(src).process();
+        fail("Expected IllegalArgumentException for destination equal to source");
+      }
+      catch (IllegalArgumentException e) {
+        // expected
+      }
+      assertEquals(size, src.length());
+      assertTrue(ZipUtil.containsEntry(src, "TestFile.txt"));
+    }
+    finally {
+      FileUtils.deleteQuietly(src);
+    }
+  }
+
+  public void testDestinationSymlinkToSourceIsRejected() throws IOException {
+    File src = File.createTempFile("temp", ".zip");
+    File link = new File(src.getParentFile(), src.getName() + ".link");
+    try {
+      ZipOutputStream out = new ZipOutputStream(new FileOutputStream(src));
+      out.putNextEntry(new ZipEntry("TestFile.txt"));
+      out.write("hello".getBytes(Charset.forName("UTF-8")));
+      out.closeEntry();
+      out.close();
+      try {
+        Files.createSymbolicLink(link.toPath(), src.toPath());
+      }
+      catch (IOException | UnsupportedOperationException e) {
+        return; // symbolic links not available on this platform
+      }
+      long size = src.length();
+      try {
+        Zips.get(src).destination(link).process();
+        fail("Expected IllegalArgumentException for destination symlink to source");
+      }
+      catch (IllegalArgumentException e) {
+        // expected
+      }
+      assertEquals(size, src.length());
+      assertTrue(ZipUtil.containsEntry(src, "TestFile.txt"));
+    }
+    finally {
+      FileUtils.deleteQuietly(link);
+      FileUtils.deleteQuietly(src);
+    }
+  }
+
   public void testAddEntry() throws IOException {
     File src = new File(MainExamplesTest.DEMO_ZIP);
     final String fileName = "TestFile.txt";

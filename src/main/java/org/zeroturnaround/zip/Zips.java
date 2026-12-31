@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.charset.Charset;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -352,6 +353,7 @@ public class Zips {
 
     File destinationFile = null;
     try {
+      checkSourceAndDestinationAreNotTheSame();
       destinationFile = getDestinationFile();
       ZipOutputStream out = null;
       ZipEntryOrInfoAdapter zipEntryAdapter = null;
@@ -379,6 +381,27 @@ public class Zips {
         // destinationZip is a temporary file
         ZTFileUtil.deleteTemp(destinationFile);
       }
+    }
+  }
+
+  /**
+   * Guards against a destination that is the source archive itself. The destination is opened
+   * (and thereby truncated) before the source is read, so pointing {@code destination(...)} at
+   * the source file -- directly or through a symbolic link -- would destroy the archive before
+   * a single entry is read. Callers that want to change a ZIP in place must omit the destination,
+   * which uses a temporary file instead.
+   */
+  private void checkSourceAndDestinationAreNotTheSame() throws IOException {
+    if (src == null || dest == null || isUnpack()) {
+      return;
+    }
+    boolean same = src.getCanonicalFile().equals(dest.getCanonicalFile());
+    if (!same && src.exists() && dest.exists()) {
+      same = Files.isSameFile(src.toPath(), dest.toPath());
+    }
+    if (same) {
+      throw new IllegalArgumentException("Input (" + src.getAbsolutePath() + ") is the same as the destination! "
+          + "Please omit the destination to process the archive in place.");
     }
   }
 
