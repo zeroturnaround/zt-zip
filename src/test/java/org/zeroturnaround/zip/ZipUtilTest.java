@@ -18,7 +18,6 @@ package org.zeroturnaround.zip;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -580,6 +579,97 @@ public class ZipUtilTest extends TestCase {
     // entry by entry copy
     File src3 = file("demo-copy-II.zip");
     assertTrue(ZipUtil.archiveEquals(src, src3));
+  }
+
+
+  public void testArchiveEqualsDuplicateEntryNames() throws IOException {
+    // ZipOutputStream refuses duplicate names, so these archives are
+    // written by hand. The first archive has "a" twice, the second
+    // has "a" and "b": same entry count, different entries.
+    File f1 = writeStoredZip(new String[] {"a", "a"}, new String[] {"X", "X"});
+    File f2 = writeStoredZip(new String[] {"a", "b"}, new String[] {"X", "Y"});
+    File f3 = writeStoredZip(new String[] {"a", "a"}, new String[] {"X", "X"});
+    assertFalse(ZipUtil.archiveEquals(f1, f2));
+    assertTrue(ZipUtil.archiveEquals(f1, f3));
+  }
+
+  private static File writeStoredZip(String[] names, String[] contents)
+      throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    int[] offsets = new int[names.length];
+    long[] crcs = new long[names.length];
+    for (int i = 0; i < names.length; i++) {
+      byte[] name = names[i].getBytes("UTF-8");
+      byte[] data = contents[i].getBytes("UTF-8");
+      java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+      crc.update(data);
+      crcs[i] = crc.getValue();
+      offsets[i] = out.size();
+      writeInt(out, 0x04034b50);
+      writeShort(out, 20);
+      writeShort(out, 0);
+      writeShort(out, 0);
+      writeShort(out, 0);
+      writeShort(out, 0);
+      writeInt(out, (int) crcs[i]);
+      writeInt(out, data.length);
+      writeInt(out, data.length);
+      writeShort(out, name.length);
+      writeShort(out, 0);
+      out.write(name);
+      out.write(data);
+    }
+    int centralStart = out.size();
+    for (int i = 0; i < names.length; i++) {
+      byte[] name = names[i].getBytes("UTF-8");
+      byte[] data = contents[i].getBytes("UTF-8");
+      writeInt(out, 0x02014b50);
+      writeShort(out, 20);
+      writeShort(out, 20);
+      writeShort(out, 0);
+      writeShort(out, 0);
+      writeShort(out, 0);
+      writeShort(out, 0);
+      writeInt(out, (int) crcs[i]);
+      writeInt(out, data.length);
+      writeInt(out, data.length);
+      writeShort(out, name.length);
+      writeShort(out, 0);
+      writeShort(out, 0);
+      writeShort(out, 0);
+      writeShort(out, 0);
+      writeInt(out, 0);
+      writeInt(out, offsets[i]);
+      out.write(name);
+    }
+    writeInt(out, 0x06054b50);
+    writeShort(out, 0);
+    writeShort(out, 0);
+    writeShort(out, names.length);
+    writeShort(out, names.length);
+    writeInt(out, out.size() - centralStart);
+    writeInt(out, centralStart);
+    writeShort(out, 0);
+    File file = File.createTempFile("zt-zip-duplicate", ".zip");
+    FileOutputStream fos = new FileOutputStream(file);
+    try {
+      fos.write(out.toByteArray());
+    }
+    finally {
+      fos.close();
+    }
+    return file;
+  }
+
+  private static void writeShort(ByteArrayOutputStream out, int value) {
+    out.write(value & 0xff);
+    out.write((value >> 8) & 0xff);
+  }
+
+  private static void writeInt(ByteArrayOutputStream out, int value) {
+    for (int i = 0; i < 4; i++) {
+      out.write((value >> (8 * i)) & 0xff);
+    }
   }
 
   public void testRepackArchive() throws IOException {

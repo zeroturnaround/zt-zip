@@ -32,6 +32,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
@@ -3500,42 +3501,52 @@ public final class ZipUtil {
         return false;
       }
       /*
-       * As there are same number of entries in both archives we can traverse
-       * all entries of one of the archives and get the corresponding entries
-       * from the other archive.
-       *
-       * If a corresponding entry is missing from the second archive the
-       * archives are different and we finish the comparison.
-       *
-       * We guarantee that no entry of the second archive is skipped as there
-       * are same number of unique entries in both archives.
+       * Entry names are not guaranteed to be unique in a ZIP file, so
+       * looking each name up with getEntry() is not enough: it returns
+       * the first entry with that name every time, and the remaining
+       * entries of the second archive would never be compared. Keep
+       * the entries of the second archive in a list and consume each
+       * one as it is matched, so duplicates are compared as a multiset.
        */
+      List<ZipEntry> entries2 = new ArrayList<ZipEntry>();
+      Enumeration<? extends ZipEntry> en2 = zf2.entries();
+      while (en2.hasMoreElements()) {
+        entries2.add((ZipEntry) en2.nextElement());
+      }
+
       Enumeration<? extends ZipEntry> en = zf1.entries();
       while (en.hasMoreElements()) {
         ZipEntry e1 = (ZipEntry) en.nextElement();
         String path = e1.getName();
-        ZipEntry e2 = zf2.getEntry(path);
+        boolean matched = false;
 
-        // Check meta data
-        if (!metaDataEquals(path, e1, e2)) {
-          return false;
-        }
+        for (int i = 0; i < entries2.size(); i++) {
+          ZipEntry e2 = entries2.get(i);
+          if (!path.equals(e2.getName()) || !metaDataEquals(path, e1, e2)) {
+            continue;
+          }
 
-        // Check the content
-        InputStream is1 = null;
-        InputStream is2 = null;
-        try {
-          is1 = zf1.getInputStream(e1);
-          is2 = zf2.getInputStream(e2);
-
-          if (!IOUtils.contentEquals(is1, is2)) {
-            log.debug("Entry '{}' content changed.", path);
-            return false;
+          // Check the content
+          InputStream is1 = null;
+          InputStream is2 = null;
+          try {
+            is1 = zf1.getInputStream(e1);
+            is2 = zf2.getInputStream(e2);
+            if (IOUtils.contentEquals(is1, is2)) {
+              entries2.remove(i);
+              matched = true;
+              break;
+            }
+          }
+          finally {
+            IOUtils.closeQuietly(is1);
+            IOUtils.closeQuietly(is2);
           }
         }
-        finally {
-          IOUtils.closeQuietly(is1);
-          IOUtils.closeQuietly(is2);
+
+        if (!matched) {
+          log.debug("Entry '{}' content changed.", path);
+          return false;
         }
       }
     }
