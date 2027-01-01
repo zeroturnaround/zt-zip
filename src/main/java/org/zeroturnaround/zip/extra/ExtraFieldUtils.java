@@ -141,6 +141,12 @@ public class ExtraFieldUtils {
       }
       start += (length + WORD);
     }
+    if (start != data.length) {
+      throw new ZipException("bad extra field starting at "
+          + start + ".  Trailing "
+          + (data.length - start)
+          + " bytes are too short for an extra field header.");
+    }
     return v;
   }
 
